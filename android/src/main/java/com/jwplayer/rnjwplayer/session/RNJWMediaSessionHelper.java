@@ -4918,6 +4918,14 @@ public class RNJWMediaSessionHelper implements AdvertisingEvents.OnAdCompleteLis
     private void performStop() {
         JWLog.d(TAG, "performStop()");
         try {
+            if (jwPlayerNativePlaybackHandler != null
+                    && PlaybackManager.getInstance().isHeadlessOwner()) {
+                jwPlayerNativePlaybackHandler.noteStoppedFromMediaSession();
+            }
+        } catch (Exception ex) {
+            JWLog.w(TAG, "performStop: could not note headless stop: " + ex.getMessage());
+        }
+        try {
             if (serviceMediaApi != null) {
                 serviceMediaApi.onStop();
             } else if (jwPlayer != null) {

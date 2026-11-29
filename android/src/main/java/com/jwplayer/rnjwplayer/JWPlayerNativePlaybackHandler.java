@@ -1674,6 +1674,20 @@ public class JWPlayerNativePlaybackHandler implements VideoPlayerEvents.OnReadyL
         }
     }
     
+    /**
+     * A stop from the media session (car or media key) is the user's decision, like a pause: the
+     * handoff snapshot must not report the stopped item as wanting to play. The stop itself goes
+     * to the JW ServiceMediaApi, so RNJWMediaSessionHelper.performStop tells us here. A new
+     * selection or a play from the session clears the flag again.
+     */
+    public void noteStoppedFromMediaSession() {
+        JWLog.d(TAG, "noteStoppedFromMediaSession()");
+        pausedByUser = true;
+        pendingResumeAfterNetworkRecovery = false;
+        networkStoppedForRecovery = false;
+        backgroundRecoveryInProgress = false;
+    }
+
     public void stopFromMediaSession() {
         JWLog.d(TAG, "stopFromMediaSession()");
         if (backgroundPlayer != null) {
