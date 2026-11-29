@@ -151,6 +151,8 @@ public class JWPlayerNativePlaybackHandler implements VideoPlayerEvents.OnReadyL
     private static final AtomicLong MEDIA_GENERATION = new AtomicLong(0L);
     private long currentMediaGeneration = 0L;
     private boolean pausedByUser = false;
+    // Set when the media session stops the headless player (see noteStoppedFromMediaSession).
+    private boolean stoppedFromSession = false;
     private boolean completionPending = false;
     private long completionPendingGeneration = 0L;
     private long lastResolvedCompletionSeq = -1L;
@@ -1310,6 +1312,7 @@ public class JWPlayerNativePlaybackHandler implements VideoPlayerEvents.OnReadyL
 
             currentMediaGeneration = MEDIA_GENERATION.incrementAndGet();
             pausedByUser = false;
+            stoppedFromSession = false;
             completionPending = false;
             completionPendingGeneration = 0L;
             JWLog.d(TAG, "Accepted headless media generation=" + currentMediaGeneration
@@ -1452,6 +1455,11 @@ public class JWPlayerNativePlaybackHandler implements VideoPlayerEvents.OnReadyL
         if (observedState == PlayerState.PLAYING || observedState == PlayerState.BUFFERING) {
             return true;
         }
+        // Stopped from the media session and not playing again: the user ended it. Play or Next
+        // after the stop makes the player PLAYING or BUFFERING, which the rule above lets through.
+        if (stoppedFromSession) {
+            return false;
+        }
         // Pre-start window: a background player that has never played yet reports IDLE, and the
         // rule below would translate that into desiredState="paused". That is wrong for the case
         // this snapshot exists to serve -- the user just picked something in Android Auto and the
@@ -1503,7 +1511,7 @@ public class JWPlayerNativePlaybackHandler implements VideoPlayerEvents.OnReadyL
                 result.putString("desiredState", effectivePlaying ? "playing" : "paused");
                 result.putString("pauseReason", effectivePlaying
                     ? "none"
-                    : (pausedByUser ? "user" : "system"));
+                    : (pausedByUser || stoppedFromSession ? "user" : "system"));
                 result.putDouble("mediaGeneration", (double) currentMediaGeneration);
                 if (currentPlaybackUrl != null && !currentPlaybackUrl.isEmpty()) {
                     result.putString("currentPlaybackUrl", currentPlaybackUrl);
@@ -1675,14 +1683,15 @@ public class JWPlayerNativePlaybackHandler implements VideoPlayerEvents.OnReadyL
     }
     
     /**
-     * A stop from the media session (car or media key) is the user's decision, like a pause: the
-     * handoff snapshot must not report the stopped item as wanting to play. The stop itself goes
-     * to the JW ServiceMediaApi, so RNJWMediaSessionHelper.performStop tells us here. A new
-     * selection or a play from the session clears the flag again.
+     * A stop from the media session (car or media key) is the user's decision: the handoff
+     * snapshot must not report the stopped item as wanting to play. The stop itself goes to the
+     * JW ServiceMediaApi, so RNJWMediaSessionHelper.performStop tells us here. It only counts
+     * while the player is not playing (see resolveDesiredPlayingState), and a new selection
+     * clears it.
      */
     public void noteStoppedFromMediaSession() {
         JWLog.d(TAG, "noteStoppedFromMediaSession()");
-        pausedByUser = true;
+        stoppedFromSession = true;
         pendingResumeAfterNetworkRecovery = false;
         networkStoppedForRecovery = false;
         backgroundRecoveryInProgress = false;
