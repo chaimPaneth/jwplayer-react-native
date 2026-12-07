@@ -3214,7 +3214,9 @@ public class RNJWMediaSessionHelper implements AdvertisingEvents.OnAdCompleteLis
                         lastLoadIntentOrigin != null
                         && lastLoadIntentOrigin.startsWith("rn-")
                         && lastLoadIntentMediaId != null
-                        && lastLoadIntentMediaId.equals(itemKey);
+                        && (lastLoadIntentMediaId.equals(itemKey)
+                            // React names the post; a JW-hosted item is keyed by its JW media id.
+                            || lastLoadIntentMediaId.equals(itemPostId));
                 JWLog.d(TAG, "onPlaylistItem: track switched " + lastPlaylistItemMediaId
                         + " -> " + itemKey
                         + " (POSGUARD armed; switchInitiatedByReact="
@@ -3233,6 +3235,7 @@ public class RNJWMediaSessionHelper implements AdvertisingEvents.OnAdCompleteLis
                 positionModel.reset();
                 // Set again below if the incoming item gets a resume target.
                 unresumedItemPostId = null;
+                dropResumeTargetOfItemLeft(postIdOfItem(lastPlaylistItemMediaId), itemPostId);
             }
             lastPlaylistItemMediaId = itemKey;
         }
@@ -4760,6 +4763,24 @@ public class RNJWMediaSessionHelper implements AdvertisingEvents.OnAdCompleteLis
      * because that item id is not a post id, and the vehicle package saved it as that post's
      * history.
      */
+    /**
+     * Drops a resume target armed for the post the player is leaving, when the incoming item is
+     * another post. Left armed, it marks the incoming load as a resume and its position lookup
+     * returns the outgoing post's position. A target armed for the incoming post (a car selection)
+     * is kept, and nothing is dropped while either post is unknown.
+     */
+    private static void dropResumeTargetOfItemLeft(String leftPostId, String incomingPostId) {
+        if (pendingSeekMs == null || leftPostId == null || incomingPostId == null
+                || !leftPostId.equals(pendingSeekPostId) || leftPostId.equals(incomingPostId)) {
+            return;
+        }
+        JWLog.d(TAG, "onPlaylistItem: dropping resume target " + pendingSeekMs + "ms of post "
+                + leftPostId + " on switching to post " + incomingPostId);
+        pendingSeekMs = null;
+        pendingSeekPostId = null;
+        pendingSeekApplied = true;
+    }
+
     private boolean pendingSeekIsForAnotherItem(PlaylistItem item, String site) {
         String target = pendingSeekPostId;
         String current = postIdOfPlaylistItem(item);
