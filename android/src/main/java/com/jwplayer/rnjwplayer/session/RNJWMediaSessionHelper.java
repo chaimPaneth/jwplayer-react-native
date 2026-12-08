@@ -4753,17 +4753,6 @@ public class RNJWMediaSessionHelper implements AdvertisingEvents.OnAdCompleteLis
     }
 
     /**
-     * True while the pending resume target was chosen for another app post than the one the player
-     * holds (a newer selection waits for its item). The item's post is resolved from its JW media
-     * id, stream URL or file (see {@link #postIdOfPlaylistItem}); an item whose post is unknown is
-     * not compared.
-     *
-     * Example: a quick second shade Next, with the background player still on the previous post's
-     * stream (keyed by its JW media id). The new post's target was applied to the previous post
-     * because that item id is not a post id, and the vehicle package saved it as that post's
-     * history.
-     */
-    /**
      * Drops a resume target armed for the post the player is leaving, when the incoming item is
      * another post. Left armed, it marks the incoming load as a resume and its position lookup
      * returns the outgoing post's position. A target armed for the incoming post (a car selection)
@@ -4781,6 +4770,17 @@ public class RNJWMediaSessionHelper implements AdvertisingEvents.OnAdCompleteLis
         pendingSeekApplied = true;
     }
 
+    /**
+     * True while the pending resume target was chosen for another app post than the one the player
+     * holds (a newer selection waits for its item). The item's post is resolved from its JW media
+     * id, stream URL or file (see {@link #postIdOfPlaylistItem}); an item whose post is unknown is
+     * not compared.
+     *
+     * Example: a quick second shade Next, with the background player still on the previous post's
+     * stream (keyed by its JW media id). The new post's target was applied to the previous post
+     * because that item id is not a post id, and the vehicle package saved it as that post's
+     * history.
+     */
     private boolean pendingSeekIsForAnotherItem(PlaylistItem item, String site) {
         String target = pendingSeekPostId;
         String current = postIdOfPlaylistItem(item);
