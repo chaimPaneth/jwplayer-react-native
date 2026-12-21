@@ -20,6 +20,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.SystemClock;
+import android.util.Rational;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
@@ -321,6 +322,9 @@ public class RNJWPlayerView extends RelativeLayout implements
     // Last registration state actually pushed to the SDK, so repeated meta events do not churn
     // register/deregister calls.
     private Boolean mPipRegisteredForVideo = null;
+    // The current item's decoded video size, 0 until onMeta reports it. Feeds applySafePipAspectRatio.
+    private int mPipVideoWidth = 0;
+    private int mPipVideoHeight = 0;
     // Mirrors the config prop "pipEnabled" so updatePipRegistration knows whether PiP is on at all.
     private boolean mPipEnabled = false;
     // Add completion handler field
@@ -2054,6 +2058,7 @@ public class RNJWPlayerView extends RelativeLayout implements
         try {
             if (allow) {
                 mPlayer.registerActivityForPip(mActivity, mActivity.getSupportActionBar());
+                applySafePipAspectRatio();
                 removeSdkPipButtons();
                 registerPipBackCallback();
                 JWLog.d(TAG, "updatePipRegistration: PiP enabled (pipVideoOnly=" + pipVideoOnly
@@ -2068,6 +2073,27 @@ public class RNJWPlayerView extends RelativeLayout implements
             mPipRegisteredForVideo = allow;
         } catch (Throwable t) {
             JWLog.w(TAG, "updatePipRegistration failed: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Gives the SDK a PiP aspect ratio Android accepts, so it never falls back to the player
+     * view's own width/height. That fallback crashed the app from the SDK's Home/Recents receiver
+     * whenever the view was a thin bar or not laid out ("enterPictureInPictureMode: Aspect ratio
+     * is too extreme"), the top Android crash in All Daf, All Parsha and All Mishnah. See
+     * PipAspectRatio. Uses the item's video size when known, else 16:9.
+     */
+    private void applySafePipAspectRatio() {
+        if (mPlayer == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        int[] ratio = PipAspectRatio.forVideo(mPipVideoWidth, mPipVideoHeight);
+        try {
+            mPlayer.setPipAspectRatio(new Rational(ratio[0], ratio[1]));
+            JWLog.d(TAG, "applySafePipAspectRatio: " + ratio[0] + ":" + ratio[1]
+                    + " (video " + mPipVideoWidth + "x" + mPipVideoHeight + ")");
+        } catch (Throwable t) {
+            JWLog.w(TAG, "applySafePipAspectRatio failed: " + t.getMessage());
         }
     }
 
@@ -2196,6 +2222,12 @@ public class RNJWPlayerView extends RelativeLayout implements
             JWLog.d(TAG, "trackMeta: " + width + "x" + height + " videoMime='" + videoMimeType
                     + "' audioMime='" + audioMimeType + "'");
         }
+        if (width > 0 && height > 0
+                && (width != mPipVideoWidth || height != mPipVideoHeight)) {
+            mPipVideoWidth = width;
+            mPipVideoHeight = height;
+            applySafePipAspectRatio();
+        }
         boolean hasVideo = (width > 0 && height > 0) || !isBlank(videoMimeType);
         if (!hasVideo || Boolean.TRUE.equals(mHasVideoTrack)) {
             return;
@@ -2223,6 +2255,11 @@ public class RNJWPlayerView extends RelativeLayout implements
         }
         mHasVideoTrack = null;
         mLoggedTrackMetaForItem = false;
+        mPipVideoWidth = 0;
+        mPipVideoHeight = 0;
+        // A registration kept across items (pipVideoOnly off) must not carry the previous item's
+        // video ratio; updatePipRegistration below only re-applies it when registration changes.
+        applySafePipAspectRatio();
         updatePipRegistration();
     }
 
