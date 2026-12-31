@@ -67,6 +67,7 @@ class RNJWPlayerViewManager: RCTViewManager {
             }
             
             view.userPaused = true
+            view.playWhenLoaded = false
             if let playerView = view.playerView {
                 playerView.player.pause()
             } else if let playerViewController = view.playerViewController {
@@ -82,12 +83,7 @@ class RNJWPlayerViewManager: RCTViewManager {
                 return
             }
             
-            view.userPaused = false
-            if let playerView = view.playerView {
-                playerView.player.play()
-            } else if let playerViewController = view.playerViewController {
-                playerViewController.player.play()
-            }
+            view.requestPlay()
         }
     }
     
@@ -99,6 +95,7 @@ class RNJWPlayerViewManager: RCTViewManager {
             }
             
             view.userPaused = true
+            view.playWhenLoaded = false
             if let playerView = view.playerView {
                 playerView.player.stop()
             } else if let playerViewController = view.playerViewController {

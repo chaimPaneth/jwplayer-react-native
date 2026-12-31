@@ -41,6 +41,14 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
     var audioCategoryOptions: [String]!
     var settingConfig: Bool = false
     var pendingConfig: Bool = false
+    /// True from the moment a new configuration is applied until its first item has loaded.
+    var isLoadingItem: Bool = false {
+        didSet { if isLoadingItem { itemGeneration += 1 } }
+    }
+    /// Changes with every load, so that work left over from an earlier item is ignored.
+    private var itemGeneration = 0
+    /// A `play` that arrived while `isLoadingItem`. `playlistItemDidLoad` runs it.
+    var playWhenLoaded: Bool = false
     var currentConfig: [String : Any]!
     var playerFailed = false
     var castController: JWCastController!
@@ -261,7 +269,8 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
 
         if (playerFailed) {
             playerFailed = false
-            setNewConfig(config: config)
+            // The player may have recovered and be playing again since the error.
+            swapItemOnceSettled(config: config, reapplyAutostart: false)
             return
         }
         
@@ -284,7 +293,7 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
                 JWLog.d("It's a new config")
             }
 
-            setNewConfig(config: config)
+            swapItemOnceSettled(config: config, reapplyAutostart: false)
         } else {
             // Compare original dictionaries
             if !dictionariesAreEqual(currentConfig, config) {
@@ -375,31 +384,145 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
     /// PiP window happens while the host app is not foreground-active, and the
     /// configuration's own autostart does not reliably begin playback in that state.
     func applyPlaylistInPlace(config: [String: Any]) {
-        // Stop the current item first unless a PiP window is open. Reconfiguring a player
-        // that is still playing swaps its AVPlayerItem while AVKit observers are attached
-        // to it, and AVKit later throws when it removes them ("Cannot remove an observer
-        // ... for the key path currentItem.currentMediaSelection", ALLDAF-APP-7A7). It
-        // started with this function in 3.1.2 and happens when an item ends and the next
-        // one loads. reconfigurePlayer stops first for the same reason. An open PiP window
-        // is left alone: stopping there would close it.
-        if let player = playerViewController?.player {
-            let pipActive = playerViewController?.playerView.pictureInPictureController?.isPictureInPictureActive ?? false
-            if !pipActive {
-                player.stop()
-            }
+        swapItemOnceSettled(config: config, reapplyAutostart: true)
+    }
+
+    /// The configuration to apply when the player has come to rest. The latest one wins.
+    private var configAwaitingSettle: [String: Any]?
+    private var reapplyAutostartAfterSettle = false
+    private var isSettling = false
+    private let maxSettleTime: TimeInterval = 0.5
+
+    /// Brings the live player to rest, then reconfigures it with `config`.
+    ///
+    /// Reconfiguring a player that is still playing swaps its AVPlayerItem while AVKit
+    /// observers are attached to it, and AVKit later throws when it updates or removes them
+    /// ("Cannot remove an observer ... for the key path currentItem.status", ALLDAF-APP-7A7).
+    /// `stop()` and `pause()` are asynchronous: right after the call the AVPlayer is still
+    /// running, so the swap has to wait for the state to change, not only follow the call.
+    ///
+    /// An open Picture-in-Picture window closes if the player is stopped, so there the item
+    /// is paused instead.
+    private func swapItemOnceSettled(config: [String: Any], reapplyAutostart: Bool) {
+        // No player yet, or an earlier configuration is still loading. `setNewConfig` creates
+        // the player or queues the config; halting here would only cancel the starting item.
+        guard let playerViewController = playerViewController, let player = playerViewController.player, !settingConfig else {
+            setNewConfig(config: config)
+            if reapplyAutostart { reapplyConfiguredAutostart(config) }
+            return
         }
 
-        setNewConfig(config: config)
+        currentConfig = config
+        configAwaitingSettle = config
+        reapplyAutostartAfterSettle = reapplyAutostart
+        isLoadingItem = true
+        playWhenLoaded = false
 
-        guard let wantsAutostart = config["autostart"] as? Bool, wantsAutostart else { return }
+        guard !isSettling else { return }
+        isSettling = true
 
-        DispatchQueue.main.async { [weak self] in
-            guard let player = self?.playerViewController?.player else { return }
+        if playerViewController.playerView.pictureInPictureController?.isPictureInPictureActive == true {
+            if isRunning(player) { player.pause() }
+        } else {
+            player.stop()
+        }
+        finishSwapWhenSettled(deadline: Date().addingTimeInterval(maxSettleTime))
+    }
 
-            let state = player.getState()
-            if state != .playing && state != .buffering {
-                player.play()
+    private func finishSwapWhenSettled(deadline: Date) {
+        if let player = playerViewController?.player, isRunning(player), Date() < deadline {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+                self?.finishSwapWhenSettled(deadline: deadline)
             }
+            return
+        }
+
+        isSettling = false
+        // The player can be torn down, or recreated with another config, while waiting.
+        guard playerViewController != nil, let config = configAwaitingSettle else {
+            configAwaitingSettle = nil
+            isLoadingItem = false
+            return
+        }
+        configAwaitingSettle = nil
+        setNewConfig(config: config)
+        if reapplyAutostartAfterSettle { reapplyConfiguredAutostart(config) }
+    }
+
+    private func isRunning(_ player: JWPlayerProtocol) -> Bool {
+        let state = player.getState()
+        return state == .playing || state == .buffering
+    }
+
+    private func reapplyConfiguredAutostart(_ config: [String: Any]) {
+        guard config["autostart"] as? Bool == true else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.requestPlay()
+        }
+    }
+
+    /// Starts playback on behalf of JS or of autostart.
+    ///
+    /// Both ask to play when an item changes, on top of JWPlayerKit's own autostart. A `play`
+    /// that reaches JWPlayerKit while the item is being swapped is where the KVO crash was
+    /// thrown, so it waits until the item has loaded, and it is dropped if playback is
+    /// already starting. Casting is exempt because the receiver loads the item.
+    func requestPlay() {
+        let wasPaused = userPaused
+        userPaused = false
+
+        if isLoadingItem && !playerFailed && !isActivelyCasting {
+            playWhenLoaded = true
+            return
+        }
+
+        guard let player = playerView?.player ?? playerViewController?.player else { return }
+        if !wasPaused && isRunning(player) { return }
+        player.play()
+    }
+
+    /// Ends the window opened by `setNewConfig`. Called by both `didLoadPlaylistItem` delegates.
+    ///
+    /// Runs on the next main-queue pass: JWPlayerKit 4.28.0 can deadlock when it is told to
+    /// play or reconfigure from inside one of its own callbacks.
+    func playlistItemDidLoad() {
+        let generation = itemGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.itemGeneration == generation else { return }
+            self.isLoadingItem = false
+            if self.applyQueuedConfig() { return }
+            if self.playWhenLoaded {
+                self.playWhenLoaded = false
+                self.requestPlay()
+            }
+        }
+    }
+
+    /// Applies a config that `setNewConfig` queued because an earlier one was still loading.
+    ///
+    /// `currentConfig` already holds the queued config, so passing it back through `setConfig`
+    /// finds no difference and leaves the earlier item playing. It waits for that item to load
+    /// (or fail) so that two configurations never overlap.
+    @discardableResult
+    func applyQueuedConfig() -> Bool {
+        guard pendingConfig, !settingConfig, playerViewController != nil, let config = currentConfig else { return false }
+        pendingConfig = false
+
+        // Keep a play that was asked for meanwhile: it was meant for the queued item.
+        let playRequested = playWhenLoaded
+        swapItemOnceSettled(config: config, reapplyAutostart: true)
+        playWhenLoaded = playRequested
+        return true
+    }
+
+    /// The item that was loading failed, so go on to the one queued behind it.
+    func retryWithQueuedConfig() {
+        guard pendingConfig, playerViewController != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.settingConfig = false
+            self.playerFailed = false
+            self.applyQueuedConfig()
         }
     }
 
@@ -509,6 +632,8 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
         // Clear any pending timeout
         playerConfigTimeout?.invalidate()
         playerConfigTimeout = nil
+        // This config replaces one that is still waiting for the player to come to rest.
+        configAwaitingSettle = nil
         
         // Ensure we're on the main thread
         guard Thread.isMainThread else {
@@ -927,6 +1052,7 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
         if !settingConfig {
             pendingConfig = false
             settingConfig = true
+            isLoadingItem = true
 
             let license = config["license"] as? String
             self.setLicense(license: license)
@@ -990,6 +1116,7 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
                     guard let resolvedConfig = preBuiltConfig ?? jwConfig else {
                         JWLog.d("Failed to build JWPlayerConfiguration from config")
                         settingConfig = false
+                        isLoadingItem = false
                         return
                     }
                     if viewOnly == true {
@@ -1719,10 +1846,6 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
     func jwplayerIsReady(_ player:JWPlayer) {
         settingConfig = false
         self.onPlayerReady?([:])
-
-        if pendingConfig && currentConfig != nil {
-            self.setConfig(currentConfig)
-        }
     }
 
     func jwplayer(_ player:JWPlayer, failedWithError code:UInt, message:String) {
@@ -2161,6 +2284,7 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
 //        ]
 
         self.currentPlayingIndex = Int(index)
+        playlistItemDidLoad()
 
         do {
             let data:Data! = try JSONSerialization.data(withJSONObject: item.toJSONObject(), options:.prettyPrinted)

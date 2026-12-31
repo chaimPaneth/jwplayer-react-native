@@ -79,16 +79,13 @@ class RNJWPlayerViewController : JWPlayerViewController, JWPlayerViewControllerF
 
         parentView?.settingConfig = false
         parentView?.onPlayerReady?([:])
-
-        if parentView?.pendingConfig == true && (parentView?.currentConfig != nil) {
-            parentView?.setConfig(parentView!.currentConfig)
-        }
     }
 
     override func jwplayer(_ player:JWPlayer, failedWithError code:UInt, message:String) {
         super.jwplayer(player, failedWithError:code, message:message)
         parentView?.onPlayerError?(["error": message, "errorCode": code, "description": message])
         parentView?.playerFailed = true
+        parentView?.retryWithQueuedConfig()
     }
 
     override func jwplayer(_ player:JWPlayer, failedWithSetupError code:UInt, message:String) {
@@ -439,6 +436,7 @@ class RNJWPlayerViewController : JWPlayerViewController, JWPlayerViewControllerF
 
     override func jwplayer(_ player:JWPlayer, didLoadPlaylistItem item:JWPlayerItem, at index:UInt) {
         super.jwplayer(player, didLoadPlaylistItem: item, at: index)
+        parentView?.playlistItemDidLoad()
 
 //        var sourceDict: [String: Any] = [:]
 //        var file: String?
