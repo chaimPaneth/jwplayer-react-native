@@ -42,7 +42,11 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
     var settingConfig: Bool = false
     var pendingConfig: Bool = false
     /// True from the moment a new configuration is applied until its first item has loaded.
-    var isLoadingItem: Bool = false
+    var isLoadingItem: Bool = false {
+        didSet { if isLoadingItem { itemGeneration += 1 } }
+    }
+    /// Changes with every load, so that work left over from an earlier item is ignored.
+    private var itemGeneration = 0
     /// A `play` that arrived while `isLoadingItem`. `playlistItemDidLoad` runs it.
     var playWhenLoaded: Bool = false
     var currentConfig: [String : Any]!
@@ -478,12 +482,19 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
     }
 
     /// Ends the window opened by `setNewConfig`. Called by both `didLoadPlaylistItem` delegates.
+    ///
+    /// Runs on the next main-queue pass: JWPlayerKit 4.28.0 can deadlock when it is told to
+    /// play or reconfigure from inside one of its own callbacks.
     func playlistItemDidLoad() {
-        isLoadingItem = false
-        if applyQueuedConfig() { return }
-        if playWhenLoaded {
-            playWhenLoaded = false
-            requestPlay()
+        let generation = itemGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.itemGeneration == generation else { return }
+            self.isLoadingItem = false
+            if self.applyQueuedConfig() { return }
+            if self.playWhenLoaded {
+                self.playWhenLoaded = false
+                self.requestPlay()
+            }
         }
     }
 
