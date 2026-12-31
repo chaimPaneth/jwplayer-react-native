@@ -265,7 +265,8 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
 
         if (playerFailed) {
             playerFailed = false
-            setNewConfig(config: config)
+            // The player may have recovered and be playing again since the error.
+            swapItemOnceSettled(config: config, reapplyAutostart: false)
             return
         }
         
@@ -479,9 +480,38 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
     /// Ends the window opened by `setNewConfig`. Called by both `didLoadPlaylistItem` delegates.
     func playlistItemDidLoad() {
         isLoadingItem = false
+        if applyQueuedConfig() { return }
         if playWhenLoaded {
             playWhenLoaded = false
             requestPlay()
+        }
+    }
+
+    /// Applies a config that `setNewConfig` queued because an earlier one was still loading.
+    ///
+    /// `currentConfig` already holds the queued config, so passing it back through `setConfig`
+    /// finds no difference and leaves the earlier item playing. It waits for that item to load
+    /// (or fail) so that two configurations never overlap.
+    @discardableResult
+    func applyQueuedConfig() -> Bool {
+        guard pendingConfig, !settingConfig, playerViewController != nil, let config = currentConfig else { return false }
+        pendingConfig = false
+
+        // Keep a play that was asked for meanwhile: it was meant for the queued item.
+        let playRequested = playWhenLoaded
+        swapItemOnceSettled(config: config, reapplyAutostart: true)
+        playWhenLoaded = playRequested
+        return true
+    }
+
+    /// The item that was loading failed, so go on to the one queued behind it.
+    func retryWithQueuedConfig() {
+        guard pendingConfig, playerViewController != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.settingConfig = false
+            self.playerFailed = false
+            self.applyQueuedConfig()
         }
     }
 
@@ -1805,10 +1835,6 @@ class RNJWPlayerView: UIView, JWPlayerDelegate, JWPlayerStateDelegate,
     func jwplayerIsReady(_ player:JWPlayer) {
         settingConfig = false
         self.onPlayerReady?([:])
-
-        if pendingConfig && currentConfig != nil {
-            self.setConfig(currentConfig)
-        }
     }
 
     func jwplayer(_ player:JWPlayer, failedWithError code:UInt, message:String) {
