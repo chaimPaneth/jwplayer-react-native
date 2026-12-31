@@ -439,6 +439,7 @@ class RNJWPlayerViewController : JWPlayerViewController, JWPlayerViewControllerF
 
     override func jwplayer(_ player:JWPlayer, didLoadPlaylistItem item:JWPlayerItem, at index:UInt) {
         super.jwplayer(player, didLoadPlaylistItem: item, at: index)
+        parentView?.playlistItemDidLoad()
 
 //        var sourceDict: [String: Any] = [:]
 //        var file: String?
